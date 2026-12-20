@@ -10,8 +10,8 @@ use kube::{Api, ResourceExt};
 use rand::RngExt;
 
 use crate::errors::{
-    AnnotationUpdateError, CantCreateStringFromRegex, DataUpdateError, DuplicateKeysError,
-    InvalidRegexPattern, NoNamespaceForSecret, SecretUpdateError,
+    CantCreateStringFromRegex, DataUpdateError, DuplicateKeysError, InvalidRegexPattern,
+    NoNamespaceForSecret, SecretUpdateError,
 };
 use std::collections::BTreeMap;
 
@@ -93,13 +93,8 @@ fn generate_random_string_from_pattern(
     }
 }
 
-fn update_annotations(
-    obj: &Arc<Secret>,
-) -> Result<BTreeMap<String, String>, AnnotationUpdateError> {
-    let mut secret_annotations = match &obj.metadata.annotations {
-        Some(annotations) => annotations.clone(),
-        None => BTreeMap::new(),
-    };
+fn update_annotations(obj: &Arc<Secret>) -> BTreeMap<String, String> {
+    let mut secret_annotations = obj.metadata.annotations.clone().unwrap_or_default();
     for id in id_iter(obj) {
         if !generated_with_checksum(obj, &id).exists() {
             // Migration code to make sure that old secret witout the annotations gets the update
@@ -133,7 +128,7 @@ fn update_annotations(
         let checksum_v1: String = annotations::V1Annotation::ConfigChecksum.value(&id);
         secret_annotations.insert(checksum_v1, checksum);
     }
-    Ok(secret_annotations)
+    secret_annotations
 }
 
 /// Collect all field names that will be generated/updated and check for duplicates
@@ -165,10 +160,7 @@ fn update_data(obj: &Arc<Secret>) -> Result<BTreeMap<String, ByteString>, DataUp
         return Err(DataUpdateError);
     }
 
-    let mut data = match &obj.data {
-        Some(data) => data.clone(),
-        None => BTreeMap::new(),
-    };
+    let mut data = obj.data.clone().unwrap_or_default();
     for id in id_iter(obj) {
         if needs_generation(obj, id.as_str()) {
             debug!(
@@ -176,34 +168,30 @@ fn update_data(obj: &Arc<Secret>) -> Result<BTreeMap<String, ByteString>, DataUp
                 obj.name_any(),
                 id
             );
-            data = update_data_field(data, obj, &id)?;
+            update_data_field(&mut data, obj, &id)?;
         }
         if needs_renewal(obj, id.as_str()) {
             debug!("{:?} for id {:?} needs to be renewed", obj.name_any(), id);
-            data = update_data_field(data, obj, &id)?;
+            update_data_field(&mut data, obj, &id)?;
         }
         if needs_clone(obj, id.as_str()) {
             debug!("{:?} for id {:?} needs to get cloned", obj.name_any(), id);
-            data = clone_data_field(data, obj, &id)?;
+            clone_data_field(&mut data, obj, &id)?;
         }
     }
     Ok(data)
 }
 
 fn update_data_field(
-    mut secret_data: BTreeMap<String, ByteString>,
+    secret_data: &mut BTreeMap<String, ByteString>,
     obj: &Arc<Secret>,
     id: &str,
-) -> Result<BTreeMap<String, ByteString>, DataUpdateError> {
+) -> Result<(), DataUpdateError> {
     let key = annotations::generate(obj, id);
-    let value = generate_random_string(obj, id);
-    match value {
-        Ok(v) => {
-            secret_data.insert(
-                key.get_value().to_string(),
-                ByteString(v.as_bytes().to_vec()),
-            );
-            Ok(secret_data)
+    match generate_random_string(obj, id) {
+        Ok(value) => {
+            secret_data.insert(key.get_value(), ByteString(value.into_bytes()));
+            Ok(())
         }
         Err(e) => {
             error!(
@@ -216,53 +204,45 @@ fn update_data_field(
     }
 }
 
-fn should_clone_already_cloned_field(obj: &Arc<Secret>, clone_from_id: &str) -> bool {
-    let maybe_clone_from = annotations::clone_from(obj, clone_from_id);
-    maybe_clone_from.exists()
-}
-
 fn clone_data_field(
-    mut secret_data: BTreeMap<String, ByteString>,
+    secret_data: &mut BTreeMap<String, ByteString>,
     obj: &Arc<Secret>,
     id: &str,
-) -> Result<BTreeMap<String, ByteString>, DataUpdateError> {
-    let maybe_generate = annotations::generate(obj, id);
-    let maybe_clone_from = annotations::clone_from(obj, id);
-    let clone_from_id = maybe_clone_from.get_value();
-    let clone_from_field_name = generate(obj, &clone_from_id);
-    if !clone_from_field_name.exists() {
+) -> Result<(), DataUpdateError> {
+    let target_field = annotations::generate(obj, id);
+    let clone_from_id = annotations::clone_from(obj, id).get_value();
+    let source_field = generate(obj, &clone_from_id);
+    if !source_field.exists() {
         error!(
             "Can't clone field! No annotation for field with id {:?}",
             clone_from_id
         );
         return Err(DataUpdateError);
     }
-    let clone_from_field_name_value = clone_from_field_name.get_value();
-    if should_clone_already_cloned_field(obj, &clone_from_id) {
+    if annotations::clone_from(obj, &clone_from_id).exists() {
         error!(
             "It's not allowed to clone an already cloned field: {:?}",
             clone_from_id
         );
         return Err(DataUpdateError);
     }
-    let clone_from_field_value = secret_data.get(&clone_from_field_name_value);
-    if clone_from_field_value.is_none() {
-        error!(
-            "Can't clone field! Data field for annotation with with id {:?} is empty",
-            clone_from_id
-        );
-        return Err(DataUpdateError);
-    };
-    secret_data.insert(
-        maybe_generate.get_value().to_string(),
-        clone_from_field_value.unwrap().clone(),
-    );
-    Ok(secret_data)
+    let source_value = secret_data
+        .get(&source_field.get_value())
+        .cloned()
+        .ok_or_else(|| {
+            error!(
+                "Can't clone field! Data field for annotation with with id {:?} is empty",
+                clone_from_id
+            );
+            DataUpdateError
+        })?;
+    secret_data.insert(target_field.get_value(), source_value);
+    Ok(())
 }
 
 fn get_updated_secret(obj: &Arc<Secret>) -> Result<Secret, SecretUpdateError> {
     let data = update_data(obj).map_err(|_| SecretUpdateError)?;
-    let annotations = update_annotations(obj).map_err(|_| SecretUpdateError)?;
+    let annotations = update_annotations(obj);
     Ok(Secret {
         data: Some(data),
         metadata: kube::api::ObjectMeta {
@@ -415,7 +395,7 @@ mod tests {
     fn test_update_annotations(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
         let start: DateTime<Utc> = SystemTime::now().into();
-        let annotations = update_annotations(&Arc::from(secret)).unwrap();
+        let annotations = update_annotations(&Arc::from(secret));
         let end: DateTime<Utc> = SystemTime::now().into();
         assert!(annotations.contains_key("v1.secret.runo.rocks/generated-at-0"));
         assert!(annotations.contains_key("v1.secret.runo.rocks/config-checksum-0"));
@@ -435,7 +415,7 @@ mod tests {
     ("v1.secret.runo.rocks/renewal-0".to_string(), "true".to_string())])]
     fn test_update_annotations_needs_renewal(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let annotations = update_annotations(&Arc::from(secret)).unwrap();
+        let annotations = update_annotations(&Arc::from(secret));
         assert!(annotations.contains_key("v1.secret.runo.rocks/renewal-0"));
         let needs_renewal: bool = annotations
             .get("v1.secret.runo.rocks/renewal-0")
@@ -449,7 +429,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/renewal-0", "false")]
     fn test_update_annotations_no_need_for_renewal(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let annotations = update_annotations(&Arc::from(secret)).unwrap();
+        let annotations = update_annotations(&Arc::from(secret));
         assert!(annotations.contains_key("v1.secret.runo.rocks/renewal-0"));
         let needs_renewal: bool = annotations
             .get("v1.secret.runo.rocks/renewal-0")
@@ -471,7 +451,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/generate-0", "username")]
     fn test_update_annotations_creates_config_checksum(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let annotations = update_annotations(&Arc::from(secret.clone())).unwrap();
+        let annotations = update_annotations(&Arc::from(secret.clone()));
         assert!(annotations.contains_key("v1.secret.runo.rocks/config-checksum-0"));
         let checksum = annotations
             .get("v1.secret.runo.rocks/config-checksum-0")
@@ -484,23 +464,14 @@ mod tests {
     ("v1.secret.runo.rocks/generate-1".to_string(), "username-cloned".to_string()),
     ("v1.secret.runo.rocks/clone-from-1".to_string(), "0".to_string())])]
     fn test_clone_data_field(#[case] annotations: Vec<(String, String)>) {
-        let mut secret = build_secret_with_annotations(annotations);
-        let mut secret_data = BTreeMap::new();
-        secret_data.insert(
+        let secret = Arc::new(build_secret_with_annotations(annotations));
+        let mut data = BTreeMap::from([(
             "username".to_string(),
             ByteString("clone-me".as_bytes().to_vec()),
-        );
-        let _ = secret.data.insert(secret_data);
-        assert!(secret.data.clone().unwrap().contains_key("username"));
-        assert!(!secret.data.clone().unwrap().contains_key("username-cloned"));
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "1",
-        );
-        assert!(result.clone().unwrap().contains_key("username-cloned"));
+        )]);
+        clone_data_field(&mut data, &secret, "1").unwrap();
         assert_eq!(
-            result.unwrap().get("username-cloned").unwrap().0,
+            data.get("username-cloned").unwrap().0,
             "clone-me".as_bytes().to_vec()
         );
     }
@@ -512,34 +483,19 @@ mod tests {
     ("v1.secret.runo.rocks/generate-2".to_string(), "username-cloned-2".to_string()),
     ("v1.secret.runo.rocks/clone-from-2".to_string(), "0".to_string())])]
     fn test_clone_multiple_data_fields(#[case] annotations: Vec<(String, String)>) {
-        let mut secret = build_secret_with_annotations(annotations);
-        let mut secret_data = BTreeMap::new();
-        secret_data.insert(
+        let secret = Arc::new(build_secret_with_annotations(annotations));
+        let mut data = BTreeMap::from([(
             "username".to_string(),
             ByteString("clone-me".as_bytes().to_vec()),
-        );
-        let _ = secret.data.insert(secret_data);
-        assert!(secret.data.clone().unwrap().contains_key("username"));
-        assert!(!secret.data.clone().unwrap().contains_key("username-cloned"));
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "1",
-        );
-        assert!(result.clone().unwrap().contains_key("username-cloned-1"));
+        )]);
+        clone_data_field(&mut data, &secret, "1").unwrap();
+        clone_data_field(&mut data, &secret, "2").unwrap();
         assert_eq!(
-            result.unwrap().get("username-cloned-1").unwrap().0,
+            data.get("username-cloned-1").unwrap().0,
             "clone-me".as_bytes().to_vec()
         );
-
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "2",
-        );
-        assert!(result.clone().unwrap().contains_key("username-cloned-2"));
         assert_eq!(
-            result.unwrap().get("username-cloned-2").unwrap().0,
+            data.get("username-cloned-2").unwrap().0,
             "clone-me".as_bytes().to_vec()
         );
     }
@@ -551,32 +507,17 @@ mod tests {
     ("v1.secret.runo.rocks/generate-2".to_string(), "username-cloned-2".to_string()),
     ("v1.secret.runo.rocks/clone-from-2".to_string(), "1".to_string())])]
     fn test_dont_clone_chained_data_fields(#[case] annotations: Vec<(String, String)>) {
-        let mut secret = build_secret_with_annotations(annotations);
-        let mut secret_data = BTreeMap::new();
-        secret_data.insert(
+        let secret = Arc::new(build_secret_with_annotations(annotations));
+        let mut data = BTreeMap::from([(
             "username".to_string(),
             ByteString("clone-me".as_bytes().to_vec()),
-        );
-        let _ = secret.data.insert(secret_data);
-        assert!(secret.data.clone().unwrap().contains_key("username"));
-        assert!(!secret.data.clone().unwrap().contains_key("username-cloned"));
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "1",
-        );
-        assert!(result.clone().unwrap().contains_key("username-cloned-1"));
+        )]);
+        clone_data_field(&mut data, &secret, "1").unwrap();
         assert_eq!(
-            result.unwrap().get("username-cloned-1").unwrap().0,
+            data.get("username-cloned-1").unwrap().0,
             "clone-me".as_bytes().to_vec()
         );
-
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "2",
-        );
-        assert!(result.is_err());
+        assert!(clone_data_field(&mut data, &secret, "2").is_err());
     }
 
     #[rstest]
