@@ -25,10 +25,6 @@ pub struct InvalidRegexPattern {
 pub struct DataUpdateError;
 
 #[derive(Error, Debug, Clone)]
-#[error("Annotation update failed!")]
-pub struct AnnotationUpdateError;
-
-#[derive(Error, Debug, Clone)]
 #[error("Secret update failed!")]
 pub struct SecretUpdateError;
 
@@ -58,10 +54,6 @@ mod tests {
             "Invalid pattern [a-z]+! You can't use quantifiers (e.g. +, *, ? or {}) in regex pattern"
         );
         assert_eq!(DataUpdateError.to_string(), "Data update failed!");
-        assert_eq!(
-            AnnotationUpdateError.to_string(),
-            "Annotation update failed!"
-        );
         assert_eq!(SecretUpdateError.to_string(), "Secret update failed!");
         assert_eq!(
             DuplicateKeysError {
