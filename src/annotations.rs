@@ -1,7 +1,6 @@
 use k8s_openapi::api::core::v1::Secret;
 use kube::ResourceExt;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
 use tracing::{debug, error, info};
 
 pub enum V1Annotation {
@@ -80,7 +79,7 @@ impl<T> AnnotationResult<T> {
     }
 }
 
-fn already_set(obj: &Arc<Secret>, id: &str) -> bool {
+fn already_set(obj: &Secret, id: &str) -> bool {
     let generate = generate(obj, id);
     match obj.data.as_ref() {
         Some(d) => d.get(&generate.get_value()).is_some(),
@@ -88,11 +87,11 @@ fn already_set(obj: &Arc<Secret>, id: &str) -> bool {
     }
 }
 
-fn should_force_overwrite(obj: &Arc<Secret>, id: &str) -> bool {
+fn should_force_overwrite(obj: &Secret, id: &str) -> bool {
     force_overwrite(obj, id).get_value() == "true"
 }
 
-pub fn needs_clone(obj: &Arc<Secret>, id: &str) -> bool {
+pub fn needs_clone(obj: &Secret, id: &str) -> bool {
     if !clone_from(obj, id).exists() {
         return false;
     }
@@ -103,7 +102,7 @@ pub fn needs_clone(obj: &Arc<Secret>, id: &str) -> bool {
     true
 }
 
-pub fn needs_generation(obj: &Arc<Secret>, id: &str) -> bool {
+pub fn needs_generation(obj: &Secret, id: &str) -> bool {
     if generate(obj, id).exists() {
         if is_paused(obj, id) {
             debug!("Skip generation for paused field with id: {}", id);
@@ -133,7 +132,7 @@ pub fn needs_generation(obj: &Arc<Secret>, id: &str) -> bool {
     false
 }
 
-pub fn needs_renewal(obj: &Arc<Secret>, id: &str) -> bool {
+pub fn needs_renewal(obj: &Secret, id: &str) -> bool {
     if is_paused(obj, id) {
         debug!("Skip renewal for paused field with id: {}", id);
         return false;
@@ -150,7 +149,7 @@ pub fn needs_renewal(obj: &Arc<Secret>, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub fn create_checksum(obj: &Arc<Secret>, id: &str) -> String {
+pub fn create_checksum(obj: &Secret, id: &str) -> String {
     let mut hasher = Sha256::new();
     for annotation in get_annotation_values_for_id(obj, id) {
         hasher.update(annotation);
@@ -159,7 +158,7 @@ pub fn create_checksum(obj: &Arc<Secret>, id: &str) -> String {
     hash.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-fn get_annotation_values_for_id<'a>(obj: &'a Arc<Secret>, id: &'a str) -> Vec<&'a String> {
+fn get_annotation_values_for_id<'a>(obj: &'a Secret, id: &'a str) -> Vec<&'a String> {
     let suffix = format!("-{}", id);
     let annotations_for_id: Vec<(&String, &String)> = obj
         .annotations()
@@ -172,12 +171,12 @@ fn get_annotation_values_for_id<'a>(obj: &'a Arc<Secret>, id: &'a str) -> Vec<&'
     annotations_for_id.iter().map(|p| p.1).collect()
 }
 
-pub fn has_cron(obj: &Arc<Secret>, id: &str) -> bool {
+pub fn has_cron(obj: &Secret, id: &str) -> bool {
     let renewal_cron = renewal_cron(obj, id);
     !renewal_cron.is_default()
 }
 
-pub fn length(obj: &Arc<Secret>, id: &str) -> AnnotationResult<usize> {
+pub fn length(obj: &Secret, id: &str) -> AnnotationResult<usize> {
     const DEFAULT_LENGTH: usize = 32;
     let length_v1 = V1Annotation::Length.value(id);
     match obj.annotations().get(&length_v1) {
@@ -205,7 +204,7 @@ pub fn length(obj: &Arc<Secret>, id: &str) -> AnnotationResult<usize> {
 }
 
 fn _annotation_result(
-    obj: &Arc<Secret>,
+    obj: &Secret,
     annotation: V1Annotation,
     id: &str,
 ) -> AnnotationResult<String> {
@@ -223,53 +222,52 @@ fn _annotation_result(
     }
 }
 
-pub fn charset(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn charset(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::Charset, id)
 }
 
-pub fn pattern(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn pattern(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::Pattern, id)
 }
 
-pub fn generated_at(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn generated_at(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::GeneratedAt, id)
 }
 
-pub fn generated_with_checksum(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn generated_with_checksum(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::GeneratedWithChecksum, id)
 }
 
-pub fn renewal_cron(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn renewal_cron(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::RenewalCron, id)
 }
 
-pub fn generate(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn generate(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::Generate, id)
 }
 
-pub fn force_overwrite(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn force_overwrite(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::ForceOverwrite, id)
 }
 
-pub fn clone_from(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn clone_from(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::CloneFrom, id)
 }
 
-pub fn id_iter(obj: &Arc<Secret>) -> Vec<String> {
+pub fn id_iter(obj: &Secret) -> impl Iterator<Item = &str> + '_ {
     let prefix = format!("{}-", V1Annotation::Generate.key());
     obj.annotations()
         .keys()
-        .filter_map(|key| key.strip_prefix(&prefix).map(ToString::to_string))
-        .collect()
+        .filter_map(move |key| key.strip_prefix(&prefix))
 }
 
 #[allow(dead_code)]
-pub fn checksum(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
+pub fn checksum(obj: &Secret, id: &str) -> AnnotationResult<String> {
     _annotation_result(obj, V1Annotation::ConfigChecksum, id)
 }
 
 /// Check if a specific field (by id) is paused
-pub fn is_paused(obj: &Arc<Secret>, id: &str) -> bool {
+pub fn is_paused(obj: &Secret, id: &str) -> bool {
     let pause_v1 = V1Annotation::Pause.value(id);
     obj.annotations()
         .get(&pause_v1)
@@ -288,7 +286,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use crate::annotations::create_checksum;
-    use std::sync::Arc;
     use std::time::SystemTime;
 
     fn build_secret_with_annotations(annotations: Vec<(String, String)>) -> Secret {
@@ -308,21 +305,21 @@ mod tests {
     #[case("v1.secret.runo.rocks/generated-at-0", "000000000")]
     fn v1_already_generated_is_true(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(!crate::annotations::needs_renewal(&Arc::new(secret), "0"));
+        assert!(!crate::annotations::needs_renewal(&secret, "0"));
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/renewal-0", "true")]
     fn v1_needs_renewal_is_true(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(crate::annotations::needs_renewal(&Arc::new(secret), "0"));
+        assert!(crate::annotations::needs_renewal(&secret, "0"));
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/not-a-valid-annotation", "true")]
     fn v1_no_valid_annotation(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(!crate::annotations::needs_renewal(&Arc::new(secret), "0"));
+        assert!(!crate::annotations::needs_renewal(&secret, "0"));
     }
 
     #[rstest]
@@ -331,24 +328,21 @@ mod tests {
     #[case("v1.secret.runo.rocks/renewal-0", "")]
     fn v1_needs_renewal_parse_error(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(!crate::annotations::needs_renewal(&Arc::new(secret), "0"));
+        assert!(!crate::annotations::needs_renewal(&secret, "0"));
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/length-0", "10")]
     fn v1_length(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert_eq!(
-            crate::annotations::length(&Arc::new(secret), "0").get_value(),
-            10
-        );
+        assert_eq!(crate::annotations::length(&secret, "0").get_value(), 10);
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/length-0", "1")]
     fn v1_length_returns_default(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(crate::annotations::length(&Arc::new(secret), "1").is_default());
+        assert!(crate::annotations::length(&secret, "1").is_default());
     }
 
     #[rstest]
@@ -358,24 +352,21 @@ mod tests {
     #[case("v1.secret.runo.rocks/length-0", "not-a-number")]
     fn v1_length_invalid(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(crate::annotations::length(&Arc::new(secret), "0").is_default());
+        assert!(crate::annotations::length(&secret, "0").is_default());
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/charset-0", "abc")]
     fn v1_charset(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert_eq!(
-            crate::annotations::charset(&Arc::new(secret), "0").get_value(),
-            "abc"
-        );
+        assert_eq!(crate::annotations::charset(&secret, "0").get_value(), "abc");
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/charset-0", "")]
     fn v1_charset_returns_default(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(crate::annotations::charset(&Arc::new(secret), "1").is_default());
+        assert!(crate::annotations::charset(&secret, "1").is_default());
     }
 
     #[rstest]
@@ -383,7 +374,7 @@ mod tests {
     fn v1_pattern(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
         assert_eq!(
-            crate::annotations::pattern(&Arc::new(secret), "0").get_value(),
+            crate::annotations::pattern(&secret, "0").get_value(),
             "[abc]"
         );
     }
@@ -392,7 +383,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/pattern-0", "")]
     fn v1_pattern_returns_default(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(crate::annotations::pattern(&Arc::new(secret), "1").is_default());
+        assert!(crate::annotations::pattern(&secret, "1").is_default());
     }
 
     #[rstest]
@@ -400,7 +391,7 @@ mod tests {
     fn v1_generated_at(#[case] key: String, #[case] value: DateTime<Utc>) {
         let secret = build_secret_with_annotations(vec![(key, value.to_string())]);
         assert_eq!(
-            crate::annotations::generated_at(&Arc::new(secret), "0").get_value(),
+            crate::annotations::generated_at(&secret, "0").get_value(),
             value.to_string()
         );
     }
@@ -409,20 +400,20 @@ mod tests {
     #[case("v1.secret.runo.rocks/generated-at-0", "")]
     fn v1_generated_at_returns_default(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(crate::annotations::generated_at(&Arc::new(secret), "1").is_default());
+        assert!(crate::annotations::generated_at(&secret, "1").is_default());
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/renewal-cron-0", "true")]
     fn v1_has_cron_is_true(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        assert!(crate::annotations::has_cron(&Arc::new(secret), "0"));
+        assert!(crate::annotations::has_cron(&secret, "0"));
     }
 
     #[rstest]
     fn v1_cron_renewal_cron_returns_default() {
         let secret = build_secret_with_annotations(vec![]);
-        assert!(crate::annotations::renewal_cron(&Arc::new(secret), "0").is_default());
+        assert!(crate::annotations::renewal_cron(&secret, "0").is_default());
     }
 
     #[rstest]
@@ -431,7 +422,7 @@ mod tests {
     fn v1_key(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value.clone())]);
         assert_eq!(
-            crate::annotations::generate(&Arc::new(secret.clone()), "0").get_value(),
+            crate::annotations::generate(&secret, "0").get_value(),
             value
         );
     }
@@ -441,7 +432,7 @@ mod tests {
     fn v1_config_checksum(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value.to_string())]);
         assert_eq!(
-            crate::annotations::checksum(&Arc::new(secret), "0").get_value(),
+            crate::annotations::checksum(&secret, "0").get_value(),
             value.to_string()
         );
     }
@@ -459,7 +450,7 @@ mod tests {
     )]
     fn v1_config_checksum_create(#[case] key: String, #[case] value: String, #[case] hash: String) {
         let secret = build_secret_with_annotations(vec![(key, value.to_string())]);
-        let checksum = create_checksum(&Arc::new(secret.clone()), "0");
+        let checksum = create_checksum(&secret, "0");
         assert_eq!(checksum, hash);
     }
 
@@ -469,7 +460,7 @@ mod tests {
     fn v1_force_overwrite(#[case] key: String, #[case] value: bool) {
         let secret = build_secret_with_annotations(vec![(key, value.to_string())]);
         assert_eq!(
-            crate::annotations::force_overwrite(&Arc::new(secret), "0").get_value(),
+            crate::annotations::force_overwrite(&secret, "0").get_value(),
             value.to_string()
         );
     }
@@ -477,9 +468,9 @@ mod tests {
     #[rstest]
     fn v1_force_overwrite_returns_default() {
         let secret = build_secret_with_annotations(vec![]);
-        assert!(crate::annotations::force_overwrite(&Arc::new(secret.clone()), "0").is_default());
+        assert!(crate::annotations::force_overwrite(&secret, "0").is_default());
         assert_eq!(
-            crate::annotations::force_overwrite(&Arc::new(secret), "0").get_value(),
+            crate::annotations::force_overwrite(&secret, "0").get_value(),
             "false"
         );
     }
@@ -489,7 +480,7 @@ mod tests {
     fn v1_clone_from(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value.to_string())]);
         assert_eq!(
-            crate::annotations::clone_from(&Arc::new(secret), "1").get_value(),
+            crate::annotations::clone_from(&secret, "1").get_value(),
             value.to_string()
         );
     }
@@ -498,7 +489,7 @@ mod tests {
     #[case(vec![("v1.secret.runo.rocks/generate-0".to_string(), "username".to_string())])]
     fn needs_generation(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        assert!(crate::annotations::needs_generation(&Arc::new(secret), "0"));
+        assert!(crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -506,10 +497,7 @@ mod tests {
     ("v1.secret.runo.rocks/generated-at-0".to_string(), format!("{:?}",SystemTime::now()))])]
     fn needs_no_generation_already_generated(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        assert!(!crate::annotations::needs_generation(
-            &Arc::new(secret),
-            "0"
-        ));
+        assert!(!crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -522,10 +510,7 @@ mod tests {
             ByteString("already-set".to_string().into_bytes()),
         );
         secret.data = Some(predefined_data);
-        assert!(!crate::annotations::needs_generation(
-            &Arc::new(secret),
-            "0"
-        ));
+        assert!(!crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -541,7 +526,7 @@ mod tests {
             ByteString("already-set".to_string().into_bytes()),
         );
         secret.data = Some(predefined_data);
-        assert!(crate::annotations::needs_generation(&Arc::new(secret), "0"));
+        assert!(crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -551,7 +536,7 @@ mod tests {
     ("v1.secret.runo.rocks/config-checksum-0".to_string(), "abcde".to_string())])]
     fn needs_generation_checksum_changed(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        assert!(crate::annotations::needs_generation(&Arc::new(secret), "0"));
+        assert!(crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -561,10 +546,7 @@ mod tests {
     ("v1.secret.runo.rocks/config-checksum-0".to_string(), "abcde".to_string())])]
     fn needs_no_generation_checksum_didnt_change(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        assert!(!crate::annotations::needs_generation(
-            &Arc::new(secret),
-            "0"
-        ));
+        assert!(!crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -575,10 +557,7 @@ mod tests {
         #[case] annotations: Vec<(String, String)>,
     ) {
         let secret = build_secret_with_annotations(annotations);
-        assert!(!crate::annotations::needs_generation(
-            &Arc::new(secret),
-            "0"
-        ));
+        assert!(!crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -587,10 +566,7 @@ mod tests {
     ("v1.secret.runo.rocks/clone-from-1".to_string(), "0".to_string())])]
     fn needs_no_generation_clone_from(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        assert!(!crate::annotations::needs_generation(
-            &Arc::new(secret),
-            "1"
-        ));
+        assert!(!crate::annotations::needs_generation(&secret, "1"));
     }
 
     // Pause functionality tests
@@ -598,23 +574,20 @@ mod tests {
     #[case("v1.secret.runo.rocks/pause-0", "true")]
     fn is_paused_true(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let secret_arc = Arc::new(secret);
-        assert!(crate::annotations::is_paused(&secret_arc, "0"));
+        assert!(crate::annotations::is_paused(&secret, "0"));
     }
 
     #[rstest]
     #[case("v1.secret.runo.rocks/pause-0", "false")]
     fn is_paused_false(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let secret_arc = Arc::new(secret);
-        assert!(!crate::annotations::is_paused(&secret_arc, "0"));
+        assert!(!crate::annotations::is_paused(&secret, "0"));
     }
 
     #[rstest]
     fn is_paused_doesnt_exist() {
         let secret = build_secret_with_annotations(vec![]);
-        let secret_arc = Arc::new(secret);
-        assert!(!crate::annotations::is_paused(&secret_arc, "0"));
+        assert!(!crate::annotations::is_paused(&secret, "0"));
     }
 
     #[rstest]
@@ -622,8 +595,7 @@ mod tests {
               ("v1.secret.runo.rocks/pause-0".to_string(), "true".to_string())])]
     fn needs_no_generation_when_paused(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let secret_arc = Arc::new(secret);
-        assert!(!crate::annotations::needs_generation(&secret_arc, "0"));
+        assert!(!crate::annotations::needs_generation(&secret, "0"));
     }
 
     #[rstest]
@@ -632,9 +604,8 @@ mod tests {
               ("v1.secret.runo.rocks/pause-0".to_string(), "true".to_string())])]
     fn needs_generation_for_non_paused_field(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let secret_arc = Arc::new(secret);
-        assert!(!crate::annotations::needs_generation(&secret_arc, "0")); // id 0 is paused
-        assert!(crate::annotations::needs_generation(&secret_arc, "1")); // id 1 is not paused
+        assert!(!crate::annotations::needs_generation(&secret, "0")); // id 0 is paused
+        assert!(crate::annotations::needs_generation(&secret, "1")); // id 1 is not paused
     }
 
     #[rstest]
@@ -643,8 +614,7 @@ mod tests {
               ("v1.secret.runo.rocks/renewal-0".to_string(), "true".to_string())])]
     fn needs_no_renewal_when_paused(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let secret_arc = Arc::new(secret);
-        assert!(!crate::annotations::needs_renewal(&secret_arc, "0"));
+        assert!(!crate::annotations::needs_renewal(&secret, "0"));
     }
 
     #[rstest]
@@ -654,7 +624,6 @@ mod tests {
               ("v1.secret.runo.rocks/pause-1".to_string(), "true".to_string())])]
     fn needs_no_clone_when_target_paused(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let secret_arc = Arc::new(secret);
-        assert!(!crate::annotations::needs_clone(&secret_arc, "1")); // id 1 (target) is paused
+        assert!(!crate::annotations::needs_clone(&secret, "1")); // id 1 (target) is paused
     }
 }

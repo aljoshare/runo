@@ -17,17 +17,13 @@ use std::collections::BTreeMap;
 
 use crate::annotations;
 use crate::k8s::K8s;
-use std::sync::Arc;
 use std::time::SystemTime;
 use tracing::log::debug;
 use tracing::{error, info};
 
 const FORBIDDEN_CHARS: &[char] = &['+', '?', '*', '{', '}'];
 
-pub fn generate_random_string(
-    obj: &Arc<Secret>,
-    id: &str,
-) -> Result<String, CantCreateStringFromRegex> {
+pub fn generate_random_string(obj: &Secret, id: &str) -> Result<String, CantCreateStringFromRegex> {
     let length = length(obj, id);
     let charset = charset(obj, id);
     let pattern = pattern(obj, id);
@@ -93,57 +89,55 @@ fn generate_random_string_from_pattern(
     }
 }
 
-fn update_annotations(
-    obj: &Arc<Secret>,
-) -> Result<BTreeMap<String, String>, AnnotationUpdateError> {
+fn update_annotations(obj: &Secret) -> Result<BTreeMap<String, String>, AnnotationUpdateError> {
     let mut secret_annotations = match &obj.metadata.annotations {
         Some(annotations) => annotations.clone(),
         None => BTreeMap::new(),
     };
     for id in id_iter(obj) {
-        if !generated_with_checksum(obj, &id).exists() {
+        if !generated_with_checksum(obj, id).exists() {
             // Migration code to make sure that old secret witout the annotations gets the update
             let generated_with_checksum_v1 =
-                annotations::V1Annotation::GeneratedWithChecksum.value(&id);
-            let checksum = create_checksum(obj, id.as_str());
+                annotations::V1Annotation::GeneratedWithChecksum.value(id);
+            let checksum = create_checksum(obj, id);
             secret_annotations.insert(generated_with_checksum_v1, checksum);
         }
-        if needs_generation(obj, id.as_str()) {
+        if needs_generation(obj, id) {
             debug!(
                 "{:?} annotations for id {:?} will be updated",
                 obj.name_any(),
                 id
             );
-            let generated_at_v1 = annotations::V1Annotation::GeneratedAt.value(&id);
+            let generated_at_v1 = annotations::V1Annotation::GeneratedAt.value(id);
             let now: DateTime<Utc> = SystemTime::now().into();
             secret_annotations.insert(generated_at_v1, now.timestamp().to_string());
             let generated_with_checksum_v1 =
-                annotations::V1Annotation::GeneratedWithChecksum.value(&id);
-            let checksum = create_checksum(obj, id.as_str());
+                annotations::V1Annotation::GeneratedWithChecksum.value(id);
+            let checksum = create_checksum(obj, id);
             secret_annotations.insert(generated_with_checksum_v1, checksum);
         }
-        if needs_renewal(obj, id.as_str()) {
+        if needs_renewal(obj, id) {
             secret_annotations.insert(
-                annotations::V1Annotation::Renewal.value(&id),
+                annotations::V1Annotation::Renewal.value(id),
                 "false".to_string(),
             );
         }
-        let checksum = create_checksum(obj, id.as_str());
+        let checksum = create_checksum(obj, id);
         debug!("Adding checksum {:?} for config with ID {:?}", checksum, id);
-        let checksum_v1: String = annotations::V1Annotation::ConfigChecksum.value(&id);
+        let checksum_v1: String = annotations::V1Annotation::ConfigChecksum.value(id);
         secret_annotations.insert(checksum_v1, checksum);
     }
     Ok(secret_annotations)
 }
 
 /// Collect all field names that will be generated/updated and check for duplicates
-fn validate_no_duplicate_keys(obj: &Arc<Secret>) -> Result<(), DuplicateKeysError> {
+fn validate_no_duplicate_keys(obj: &Secret) -> Result<(), DuplicateKeysError> {
     use std::collections::HashSet;
     let mut field_names = HashSet::new();
     let mut duplicates = Vec::new();
 
     for id in id_iter(obj) {
-        let field_name = generate(obj, &id).get_value();
+        let field_name = generate(obj, id).get_value();
 
         // Check if this field name is already registered
         if !field_names.insert(field_name.clone()) {
@@ -158,7 +152,7 @@ fn validate_no_duplicate_keys(obj: &Arc<Secret>) -> Result<(), DuplicateKeysErro
     }
 }
 
-fn update_data(obj: &Arc<Secret>) -> Result<BTreeMap<String, ByteString>, DataUpdateError> {
+fn update_data(obj: &Secret) -> Result<BTreeMap<String, ByteString>, DataUpdateError> {
     // Validate no duplicate keys before processing
     if let Err(e) = validate_no_duplicate_keys(obj) {
         error!("{}", e);
@@ -170,21 +164,21 @@ fn update_data(obj: &Arc<Secret>) -> Result<BTreeMap<String, ByteString>, DataUp
         None => BTreeMap::new(),
     };
     for id in id_iter(obj) {
-        if needs_generation(obj, id.as_str()) {
+        if needs_generation(obj, id) {
             debug!(
                 "{:?} data for id {:?} will be generated",
                 obj.name_any(),
                 id
             );
-            data = update_data_field(data, obj, &id)?;
+            data = update_data_field(data, obj, id)?;
         }
-        if needs_renewal(obj, id.as_str()) {
+        if needs_renewal(obj, id) {
             debug!("{:?} for id {:?} needs to be renewed", obj.name_any(), id);
-            data = update_data_field(data, obj, &id)?;
+            data = update_data_field(data, obj, id)?;
         }
-        if needs_clone(obj, id.as_str()) {
+        if needs_clone(obj, id) {
             debug!("{:?} for id {:?} needs to get cloned", obj.name_any(), id);
-            data = clone_data_field(data, obj, &id)?;
+            data = clone_data_field(data, obj, id)?;
         }
     }
     Ok(data)
@@ -192,7 +186,7 @@ fn update_data(obj: &Arc<Secret>) -> Result<BTreeMap<String, ByteString>, DataUp
 
 fn update_data_field(
     mut secret_data: BTreeMap<String, ByteString>,
-    obj: &Arc<Secret>,
+    obj: &Secret,
     id: &str,
 ) -> Result<BTreeMap<String, ByteString>, DataUpdateError> {
     let key = annotations::generate(obj, id);
@@ -216,14 +210,14 @@ fn update_data_field(
     }
 }
 
-fn should_clone_already_cloned_field(obj: &Arc<Secret>, clone_from_id: &str) -> bool {
+fn should_clone_already_cloned_field(obj: &Secret, clone_from_id: &str) -> bool {
     let maybe_clone_from = annotations::clone_from(obj, clone_from_id);
     maybe_clone_from.exists()
 }
 
 fn clone_data_field(
     mut secret_data: BTreeMap<String, ByteString>,
-    obj: &Arc<Secret>,
+    obj: &Secret,
     id: &str,
 ) -> Result<BTreeMap<String, ByteString>, DataUpdateError> {
     let maybe_generate = annotations::generate(obj, id);
@@ -260,7 +254,7 @@ fn clone_data_field(
     Ok(secret_data)
 }
 
-fn get_updated_secret(obj: &Arc<Secret>) -> Result<Secret, SecretUpdateError> {
+fn get_updated_secret(obj: &Secret) -> Result<Secret, SecretUpdateError> {
     let data = update_data(obj).map_err(|_| SecretUpdateError)?;
     let annotations = update_annotations(obj).map_err(|_| SecretUpdateError)?;
     Ok(Secret {
@@ -273,7 +267,7 @@ fn get_updated_secret(obj: &Arc<Secret>) -> Result<Secret, SecretUpdateError> {
     })
 }
 
-pub async fn update(obj: &Arc<Secret>, k8s: &K8s) -> Result<Secret, SecretUpdateError> {
+pub async fn update(obj: &Secret, k8s: &K8s) -> Result<Secret, SecretUpdateError> {
     let namespace = match obj.namespace() {
         Some(ns) => ns,
         None => {
@@ -323,7 +317,6 @@ mod tests {
     use regex::Regex;
     use rstest::rstest;
     use std::collections::BTreeMap;
-    use std::sync::Arc;
     use std::time::SystemTime;
 
     use super::clone_data_field;
@@ -350,7 +343,7 @@ mod tests {
         #[case] count: usize,
     ) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let result = generate_random_string(&Arc::from(secret), "0").unwrap();
+        let result = generate_random_string(&secret, "0").unwrap();
         debug_assert_eq!(result.chars().count(), count);
     }
 
@@ -358,7 +351,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/charset-0", "abcd")]
     fn test_generate_random_string_charset_match(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let result = generate_random_string(&Arc::from(secret), "0").unwrap();
+        let result = generate_random_string(&secret, "0").unwrap();
         let re = Regex::new(r"[abcd]+").unwrap();
         assert!(re.is_match(result.as_str()));
     }
@@ -367,7 +360,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/charset-0", "abcd")]
     fn test_generate_random_string_charset_no_match(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let result = generate_random_string(&Arc::from(secret), "0").unwrap();
+        let result = generate_random_string(&secret, "0").unwrap();
         let re = Regex::new(r"[e-zA-Z]+").unwrap();
         assert!(!re.is_match(result.as_str()));
     }
@@ -376,7 +369,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/pattern-0", "\\S")]
     fn test_generate_random_string_pattern_match(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let result = generate_random_string(&Arc::from(secret), "0").unwrap();
+        let result = generate_random_string(&secret, "0").unwrap();
         let re = Regex::new(r"[\S]+").unwrap();
         assert!(re.is_match(result.as_str()));
     }
@@ -385,7 +378,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/pattern-0", "\\S")]
     fn test_generate_random_string_pattern_no_match(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let result = generate_random_string(&Arc::from(secret), "0").unwrap();
+        let result = generate_random_string(&secret, "0").unwrap();
         let re = Regex::new(r"[\s]+").unwrap();
         assert!(!re.is_match(result.as_str()));
     }
@@ -394,7 +387,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/pattern-0", "")]
     fn test_generate_random_string_pattern_error(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let result = generate_random_string(&Arc::from(secret), "0");
+        let result = generate_random_string(&secret, "0");
         assert!(result.is_err())
     }
 
@@ -405,7 +398,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/pattern-0", "[abcd]{1, 10}")]
     fn test_generate_random_string_pattern_invalid(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let result = generate_random_string(&Arc::from(secret), "0");
+        let result = generate_random_string(&secret, "0");
         assert!(result.is_err())
     }
 
@@ -415,7 +408,7 @@ mod tests {
     fn test_update_annotations(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
         let start: DateTime<Utc> = SystemTime::now().into();
-        let annotations = update_annotations(&Arc::from(secret)).unwrap();
+        let annotations = update_annotations(&secret).unwrap();
         let end: DateTime<Utc> = SystemTime::now().into();
         assert!(annotations.contains_key("v1.secret.runo.rocks/generated-at-0"));
         assert!(annotations.contains_key("v1.secret.runo.rocks/config-checksum-0"));
@@ -435,7 +428,7 @@ mod tests {
     ("v1.secret.runo.rocks/renewal-0".to_string(), "true".to_string())])]
     fn test_update_annotations_needs_renewal(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let annotations = update_annotations(&Arc::from(secret)).unwrap();
+        let annotations = update_annotations(&secret).unwrap();
         assert!(annotations.contains_key("v1.secret.runo.rocks/renewal-0"));
         let needs_renewal: bool = annotations
             .get("v1.secret.runo.rocks/renewal-0")
@@ -449,7 +442,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/renewal-0", "false")]
     fn test_update_annotations_no_need_for_renewal(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let annotations = update_annotations(&Arc::from(secret)).unwrap();
+        let annotations = update_annotations(&secret).unwrap();
         assert!(annotations.contains_key("v1.secret.runo.rocks/renewal-0"));
         let needs_renewal: bool = annotations
             .get("v1.secret.runo.rocks/renewal-0")
@@ -463,7 +456,7 @@ mod tests {
     #[case("v1.secret.runo.rocks/generate-0", "username")]
     fn test_update_data(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let data = update_data(&Arc::from(secret)).unwrap();
+        let data = update_data(&secret).unwrap();
         assert!(data.contains_key("username"));
     }
 
@@ -471,12 +464,12 @@ mod tests {
     #[case("v1.secret.runo.rocks/generate-0", "username")]
     fn test_update_annotations_creates_config_checksum(#[case] key: String, #[case] value: String) {
         let secret = build_secret_with_annotations(vec![(key, value)]);
-        let annotations = update_annotations(&Arc::from(secret.clone())).unwrap();
+        let annotations = update_annotations(&secret).unwrap();
         assert!(annotations.contains_key("v1.secret.runo.rocks/config-checksum-0"));
         let checksum = annotations
             .get("v1.secret.runo.rocks/config-checksum-0")
             .unwrap();
-        assert_eq!(*checksum, create_checksum(&Arc::from(secret), "0"));
+        assert_eq!(*checksum, create_checksum(&secret, "0"));
     }
 
     #[rstest]
@@ -493,11 +486,7 @@ mod tests {
         let _ = secret.data.insert(secret_data);
         assert!(secret.data.clone().unwrap().contains_key("username"));
         assert!(!secret.data.clone().unwrap().contains_key("username-cloned"));
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "1",
-        );
+        let result = clone_data_field(secret.data.clone().unwrap(), &secret, "1");
         assert!(result.clone().unwrap().contains_key("username-cloned"));
         assert_eq!(
             result.unwrap().get("username-cloned").unwrap().0,
@@ -521,22 +510,14 @@ mod tests {
         let _ = secret.data.insert(secret_data);
         assert!(secret.data.clone().unwrap().contains_key("username"));
         assert!(!secret.data.clone().unwrap().contains_key("username-cloned"));
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "1",
-        );
+        let result = clone_data_field(secret.data.clone().unwrap(), &secret, "1");
         assert!(result.clone().unwrap().contains_key("username-cloned-1"));
         assert_eq!(
             result.unwrap().get("username-cloned-1").unwrap().0,
             "clone-me".as_bytes().to_vec()
         );
 
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "2",
-        );
+        let result = clone_data_field(secret.data.clone().unwrap(), &secret, "2");
         assert!(result.clone().unwrap().contains_key("username-cloned-2"));
         assert_eq!(
             result.unwrap().get("username-cloned-2").unwrap().0,
@@ -560,22 +541,14 @@ mod tests {
         let _ = secret.data.insert(secret_data);
         assert!(secret.data.clone().unwrap().contains_key("username"));
         assert!(!secret.data.clone().unwrap().contains_key("username-cloned"));
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "1",
-        );
+        let result = clone_data_field(secret.data.clone().unwrap(), &secret, "1");
         assert!(result.clone().unwrap().contains_key("username-cloned-1"));
         assert_eq!(
             result.unwrap().get("username-cloned-1").unwrap().0,
             "clone-me".as_bytes().to_vec()
         );
 
-        let result = clone_data_field(
-            secret.data.clone().unwrap(),
-            &Arc::from(secret.clone()),
-            "2",
-        );
+        let result = clone_data_field(secret.data.clone().unwrap(), &secret, "2");
         assert!(result.is_err());
     }
 
@@ -586,7 +559,7 @@ mod tests {
     ])]
     fn test_update_data_fails_on_duplicate_keys(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let result = update_data(&Arc::from(secret));
+        let result = update_data(&secret);
         // Should fail because both generate-0 and generate-1 produce "username"
         assert!(result.is_err());
     }
@@ -598,7 +571,7 @@ mod tests {
     ])]
     fn test_update_data_succeeds_with_unique_keys(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let result = update_data(&Arc::from(secret));
+        let result = update_data(&secret);
         assert!(result.is_ok());
         let data = result.unwrap();
         assert!(data.contains_key("username"));
@@ -613,7 +586,7 @@ mod tests {
     ])]
     fn test_update_data_fails_with_multiple_duplicates(#[case] annotations: Vec<(String, String)>) {
         let secret = build_secret_with_annotations(annotations);
-        let result = update_data(&Arc::from(secret));
+        let result = update_data(&secret);
         // Should fail because generate-0 and generate-1 both produce "username"
         assert!(result.is_err());
     }
@@ -628,7 +601,7 @@ mod tests {
         #[case] annotations: Vec<(String, String)>,
     ) {
         let secret = build_secret_with_annotations(annotations);
-        let result = update_data(&Arc::from(secret));
+        let result = update_data(&secret);
         // generate-0 produces "username", generate-1 produces "username" - duplicate!
         assert!(result.is_err());
     }
@@ -644,7 +617,7 @@ mod tests {
         #[case] annotations: Vec<(String, String)>,
     ) {
         let secret = build_secret_with_annotations(annotations);
-        let result = update_data(&Arc::from(secret));
+        let result = update_data(&secret);
         // generate-0 produces "username", generate-2 produces "username" - duplicate!
         assert!(result.is_err());
     }
@@ -659,7 +632,7 @@ mod tests {
         #[case] annotations: Vec<(String, String)>,
     ) {
         let secret = build_secret_with_annotations(annotations);
-        let result = update_data(&Arc::from(secret));
+        let result = update_data(&secret);
         // This should succeed - generate-0 produces "username", generate-1 produces "username-cloned", clone copies username to username-cloned
         assert!(result.is_ok());
         let data = result.unwrap();
