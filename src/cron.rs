@@ -8,10 +8,9 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::{Api, ResourceExt};
-use std::sync::Arc;
 use tracing::{debug, error};
 
-fn build_cronjob(obj: &Arc<Secret>, secret_name: &str, id: &str) -> CronJob {
+fn build_cronjob(obj: &Secret, secret_name: &str, id: &str) -> CronJob {
     let cron_spec = renewal_cron(obj, id);
     debug!(
         "Will create cron job with pattern {:?} for {:?} and id {}",
@@ -116,23 +115,23 @@ async fn create_or_replace(cj: CronJob, namespace: &str, k8s: &K8s) {
     }
 }
 
-pub fn build_cron_name(obj: &Arc<Secret>, id: &str) -> String {
+pub fn build_cron_name(obj: &Secret, id: &str) -> String {
     let mut trunc_obj_name = obj.name_any();
     trunc_obj_name.truncate(20);
     format!("runo-renewal-{}-{}", trunc_obj_name, id)
 }
 
-pub async fn update(obj: &Arc<Secret>, k8s: &K8s) {
+pub async fn update(obj: &Secret, k8s: &K8s) {
     match obj.namespace() {
         Some(namespace) => {
             for id in id_iter(obj) {
-                if annotations::has_cron(obj, &id) {
+                if annotations::has_cron(obj, id) {
                     debug!(
                         "CronJob for {:?} and id {:?} needs to be created",
                         obj.name_any(),
                         id
                     );
-                    let cj = build_cronjob(obj, obj.name_any().as_str(), &id);
+                    let cj = build_cronjob(obj, obj.name_any().as_str(), id);
                     create_or_replace(cj, &namespace, k8s).await
                 }
             }
@@ -147,7 +146,6 @@ mod tests {
     use k8s_openapi::api::core::v1::Secret;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
     use kube::ResourceExt;
-    use std::sync::Arc;
 
     fn build_secret() -> Secret {
         Secret {
@@ -160,7 +158,7 @@ mod tests {
 
     #[test]
     fn test_build_cronjob() {
-        let secret = Arc::from(build_secret());
+        let secret = build_secret();
         let cronjob = build_cronjob(&secret, "test-secret", "0");
         assert_eq!(build_cron_name(&secret, "0"), cronjob.name_any())
     }

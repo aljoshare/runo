@@ -893,7 +893,7 @@ mod tests {
         );
         let secrets: Api<Secret> = Api::namespaced(client.clone(), "default");
         let cronjobs: Api<CronJob> = Api::namespaced(client.clone(), "default");
-        let cron_name = build_cron_name(&Arc::new(secret.clone()), "0");
+        let cron_name = build_cron_name(&secret, "0");
         let _ = cronjobs.delete(&cron_name, &DeleteParams::default()).await;
         cleanup_secret(&secrets, secret_name).await;
         secrets.create(&post_params, &secret).await.unwrap();
@@ -1018,7 +1018,7 @@ mod tests {
         );
         let secrets: Api<Secret> = Api::namespaced(client.clone(), "default");
         let cronjobs: Api<CronJob> = Api::namespaced(client.clone(), "default");
-        let cron_name = build_cron_name(&Arc::new(secret.clone()), "0");
+        let cron_name = build_cron_name(&secret, "0");
         let _ = cronjobs.delete(&cron_name, &DeleteParams::default()).await;
         cleanup_secret(&secrets, secret_name).await;
         secrets.create(&post_params, &secret).await.unwrap();
