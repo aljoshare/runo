@@ -40,7 +40,7 @@ pub async fn run_with_reconciliation(config: RunoConfig) {
     let client = K8s::get_client().await;
     let secrets = Api::<Secret>::all(client);
     let watcher_config = Config {
-        label_selector: Some(labels::get_managed_label()),
+        label_selector: Some(labels::MANAGED_LABEL.to_string()),
         ..Default::default()
     };
     Controller::new(secrets.clone(), watcher_config)
