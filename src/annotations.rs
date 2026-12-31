@@ -61,22 +61,25 @@ impl V1Annotation {
 
 #[derive(Debug, Clone, Copy)]
 pub struct AnnotationResult<T> {
-    value: T,
-    default: bool,
-    exists: bool,
+    value: Option<T>,
+    default: T,
 }
 
 impl<T> AnnotationResult<T> {
+    fn new(value: Option<T>, default: T) -> Self {
+        Self { value, default }
+    }
+
     pub fn is_default(&self) -> bool {
-        self.default
+        self.value.is_none()
     }
 
     pub fn exists(&self) -> bool {
-        self.exists
+        self.value.is_some()
     }
 
     pub fn get_value(self) -> T {
-        self.value
+        self.value.unwrap_or(self.default)
     }
 }
 
@@ -151,25 +154,18 @@ pub fn needs_renewal(obj: &Arc<Secret>, id: &str) -> bool {
 }
 
 pub fn create_checksum(obj: &Arc<Secret>, id: &str) -> String {
+    let suffix = format!("-{}", id);
     let mut hasher = Sha256::new();
-    for annotation in get_annotation_values_for_id(obj, id) {
-        hasher.update(annotation);
+    for (_, value) in obj.annotations().iter().filter(|(key, _)| {
+        !key.starts_with(V1Annotation::ConfigChecksum.key())
+            && !key.starts_with(V1Annotation::GeneratedWithChecksum.key())
+            && !key.starts_with(V1Annotation::GeneratedAt.key())
+            && key.ends_with(&suffix)
+    }) {
+        hasher.update(value);
     }
     let hash = hasher.finalize();
     hash.iter().map(|b| format!("{:02x}", b)).collect()
-}
-
-fn get_annotation_values_for_id<'a>(obj: &'a Arc<Secret>, id: &'a str) -> Vec<&'a String> {
-    let suffix = format!("-{}", id);
-    let annotations_for_id: Vec<(&String, &String)> = obj
-        .annotations()
-        .iter()
-        .filter(|p| !p.0.starts_with(V1Annotation::ConfigChecksum.key()))
-        .filter(|p| !p.0.starts_with(V1Annotation::GeneratedWithChecksum.key()))
-        .filter(|p| !p.0.starts_with(V1Annotation::GeneratedAt.key()))
-        .filter(|p| p.0.ends_with(suffix.as_str()))
-        .collect();
-    annotations_for_id.iter().map(|p| p.1).collect()
 }
 
 pub fn has_cron(obj: &Arc<Secret>, id: &str) -> bool {
@@ -179,80 +175,61 @@ pub fn has_cron(obj: &Arc<Secret>, id: &str) -> bool {
 
 pub fn length(obj: &Arc<Secret>, id: &str) -> AnnotationResult<usize> {
     const DEFAULT_LENGTH: usize = 32;
-    let length_v1 = V1Annotation::Length.value(id);
-    match obj.annotations().get(&length_v1) {
+    let length_key = V1Annotation::Length.value(id);
+    let value = match obj.annotations().get(&length_key) {
         Some(value) => match value.parse::<usize>() {
-            Ok(len) if (1..=100).contains(&len) => AnnotationResult {
-                value: len,
-                default: false,
-                exists: true,
-            },
+            Ok(length) if (1..=100).contains(&length) => Some(length),
             _ => {
                 error!("Invalid length! Please set a length > 0 and <= 100. Proceeding with default length.");
-                AnnotationResult {
-                    value: DEFAULT_LENGTH,
-                    default: true,
-                    exists: false,
-                }
+                None
             }
         },
-        None => AnnotationResult {
-            value: DEFAULT_LENGTH,
-            default: true,
-            exists: false,
-        },
-    }
+        None => None,
+    };
+    AnnotationResult::new(value, DEFAULT_LENGTH)
 }
 
-fn _annotation_result(
+fn annotation_result(
     obj: &Arc<Secret>,
     annotation: V1Annotation,
     id: &str,
 ) -> AnnotationResult<String> {
-    match obj.annotations().get(annotation.value(id).as_str()) {
-        Some(value) => AnnotationResult {
-            value: value.to_string(),
-            default: false,
-            exists: true,
-        },
-        None => AnnotationResult {
-            value: annotation.default().unwrap_or("".to_string()),
-            default: true,
-            exists: false,
-        },
+    match obj.annotations().get(&annotation.value(id)) {
+        Some(value) => AnnotationResult::new(Some(value.clone()), String::new()),
+        None => AnnotationResult::new(None, annotation.default().unwrap_or_default()),
     }
 }
 
 pub fn charset(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::Charset, id)
+    annotation_result(obj, V1Annotation::Charset, id)
 }
 
 pub fn pattern(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::Pattern, id)
+    annotation_result(obj, V1Annotation::Pattern, id)
 }
 
 pub fn generated_at(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::GeneratedAt, id)
+    annotation_result(obj, V1Annotation::GeneratedAt, id)
 }
 
 pub fn generated_with_checksum(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::GeneratedWithChecksum, id)
+    annotation_result(obj, V1Annotation::GeneratedWithChecksum, id)
 }
 
 pub fn renewal_cron(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::RenewalCron, id)
+    annotation_result(obj, V1Annotation::RenewalCron, id)
 }
 
 pub fn generate(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::Generate, id)
+    annotation_result(obj, V1Annotation::Generate, id)
 }
 
 pub fn force_overwrite(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::ForceOverwrite, id)
+    annotation_result(obj, V1Annotation::ForceOverwrite, id)
 }
 
 pub fn clone_from(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::CloneFrom, id)
+    annotation_result(obj, V1Annotation::CloneFrom, id)
 }
 
 pub fn id_iter(obj: &Arc<Secret>) -> Vec<String> {
@@ -265,7 +242,7 @@ pub fn id_iter(obj: &Arc<Secret>) -> Vec<String> {
 
 #[allow(dead_code)]
 pub fn checksum(obj: &Arc<Secret>, id: &str) -> AnnotationResult<String> {
-    _annotation_result(obj, V1Annotation::ConfigChecksum, id)
+    annotation_result(obj, V1Annotation::ConfigChecksum, id)
 }
 
 /// Check if a specific field (by id) is paused
